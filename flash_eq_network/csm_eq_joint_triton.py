@@ -34,7 +34,9 @@ def cross_scan_eq_joint_torch(xs: torch.Tensor) -> torch.Tensor:
     seqlen = height * width
     ys = xs.new_empty((batch, 4, 4 * dim, seqlen))
     for path in range(4):
-        path_x = torch.roll(xs, shifts=-path, dims=1).reshape(
+        # F-Conv transforms as rot90(x, k=1) + roll(group, +1).
+        # Align both axes with the same sign so rotation only permutes paths.
+        path_x = torch.roll(xs, shifts=path, dims=1).reshape(
             batch, 4 * dim, height, width
         )
         if path == 1:
@@ -69,16 +71,16 @@ def cross_merge_eq_joint_torch(
     y1 = torch.rot90(y1, k=-1, dims=(-2, -1)).reshape(
         batch, 4, dim, height, width
     )
-    y1 = torch.roll(y1, shifts=1, dims=1)
+    y1 = torch.roll(y1, shifts=-1, dims=1)
 
     y2 = ys[:, 2].flip(-1).reshape(batch, 4, dim, height, width)
-    y2 = torch.roll(y2, shifts=2, dims=1)
+    y2 = torch.roll(y2, shifts=-2, dims=1)
 
     y3 = ys[:, 3].reshape(batch, dim_total, width, height)
     y3 = torch.rot90(y3, k=1, dims=(-2, -1)).reshape(
         batch, 4, dim, height, width
     )
-    y3 = torch.roll(y3, shifts=3, dims=1)
+    y3 = torch.roll(y3, shifts=-3, dims=1)
     return y0 + y1 + y2 + y3
 
 
@@ -138,7 +140,8 @@ if _TRITON_AVAILABLE:
 
         group_idx = packed_idx // channels
         channel_idx = packed_idx % channels
-        source_group = (group_idx + path_idx) & 3
+        # roll(+path) reads the source group at (group - path).
+        source_group = (group_idx - path_idx) & 3
         source_channel = channel_idx * 4 + source_group
 
         h0 = l_idx // width
@@ -201,9 +204,10 @@ if _TRITON_AVAILABLE:
         channel_idx = packed_idx // 4
 
         group0 = target_group
-        group1 = (target_group - 1) & 3
-        group2 = (target_group - 2) & 3
-        group3 = (target_group - 3) & 3
+        # Adjoint of Scan's roll(+path): read (target group + path).
+        group1 = (target_group + 1) & 3
+        group2 = (target_group + 2) & 3
+        group3 = (target_group + 3) & 3
         packed0 = group0 * channels + channel_idx
         packed1 = group1 * channels + channel_idx
         packed2 = group2 * channels + channel_idx
